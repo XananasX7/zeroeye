@@ -782,21 +782,38 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python3 build.py                    Build all modules
-  python3 build.py -m backend         Build only backend
-  python3 build.py -m frontend,market Build frontend and market
-  python3 build.py --clean            Clean all artifacts
-  python3 build.py --release          Release build (Rust only)
-  python3 build.py --verbose          Verbose output
+  python3 build.py                         Build all modules
+  python3 build.py -t backend              Build only backend
+  python3 build.py -t backend,frontend     Build backend and frontend
+  python3 build.py -t all -s market        Build everything except market
+  python3 build.py --dry-run               Show what would run without running it
+  python3 build.py --clean                 Clean all artifacts
+  python3 build.py --release               Release build (Rust only)
+  python3 build.py --verbose               Verbose output
 
-Diagnostic bundle:
-  python3 build.py
+  # Legacy flag still accepted:
+  python3 build.py -m backend
         """,
     )
     parser.add_argument(
+        "-t", "--target",
+        help="Target module(s) to build (comma-separated list or 'all'). "
+             "Supports: backend, frontend, diagnostics, all, or any module name.",
+        default=None,
+    )
+    parser.add_argument(
         "-m", "--module",
-        help="Module(s) to build (comma-separated, or 'all')",
-        default="all",
+        help="(Legacy alias for --target) Module(s) to build (comma-separated, or 'all')",
+        default=None,
+    )
+    parser.add_argument(
+        "-s", "--skip",
+        help="Module(s) to skip, even if selected by --target (comma-separated)",
+        default=None,
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Print what would be built/run without actually executing anything",
     )
     parser.add_argument(
         "--clean", action="store_true",
@@ -816,6 +833,10 @@ Diagnostic bundle:
     )
 
     args = parser.parse_args()
+
+    # Resolve effective target: --target takes priority over legacy --module.
+    # When neither is given, default to 'all' (preserves existing behaviour).
+    effective_target = args.target or args.module or "all"
 
     print(f"\n  {color('Tent of Trials: building', Colors.CYAN)}")
     print(f"  Working directory: {ROOT}")
@@ -840,10 +861,12 @@ Diagnostic bundle:
         print(f"  {color(msg, Colors.GRAY)}")
     else:
         print(f"  {color('✓ All prerequisites found', Colors.GREEN)}")
-    if args.module == "all":
-        selected = MODULES
+    # Resolve selected modules from effective_target.
+    # 'diagnostics' is a virtual target that maps to all modules (same as 'all').
+    if effective_target in ("all", "diagnostics"):
+        selected = list(MODULES)
     else:
-        names = [n.strip() for n in args.module.split(",")]
+        names = [n.strip() for n in effective_target.split(",")]
         selected = [m for m in MODULES if m.name in names]
         not_found = set(names) - {m.name for m in MODULES}
         if not_found:
@@ -851,8 +874,22 @@ Diagnostic bundle:
             print(f"    Available: {', '.join(m.name for m in MODULES)}")
             return 1
 
+    # Apply --skip filter.
+    if args.skip:
+        skip_names = {n.strip() for n in args.skip.split(",")}
+        selected = [m for m in selected if m.name not in skip_names]
+
     if not selected:
         print(f"  No modules selected.")
+        return 0
+
+    # --dry-run: print the plan and exit without building.
+    if args.dry_run:
+        print(f"\n  {color('Dry run — would build:', Colors.YELLOW)}")
+        for m in selected:
+            print(f"    {color(m.name, Colors.CYAN)} ({m.language})  "
+                  f"→  {' '.join(m.build_cmd)}")
+        print()
         return 0
 
     if args.clean:
