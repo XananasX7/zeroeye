@@ -1,5 +1,10 @@
 # Tent of Trials
 
+[![Build](https://img.shields.io/github/actions/workflow/status/lobster-trap/zeroeye/ci.yml?branch=main&style=flat-square&label=build)](https://github.com/lobster-trap/zeroeye/actions)
+[![License](https://img.shields.io/github/license/lobster-trap/zeroeye?style=flat-square)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue?style=flat-square&logo=python)](https://www.python.org/)
+[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-orange?style=flat-square)](https://github.com/astral-sh/ruff)
+
 Trading and risk platform.
 
 ## Getting Started
