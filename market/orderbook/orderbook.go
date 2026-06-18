@@ -1,6 +1,7 @@
 package orderbook
 
 import (
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -185,4 +186,66 @@ func removeLevel(levels []*types.Level, price decimal.Decimal) []*types.Level {
 		}
 	}
 	return levels
+}
+
+// snapshotData is the serializable form of an OrderBook for Snapshot/Restore.
+type snapshotData struct {
+	Symbol    types.Symbol              `json:"symbol"`
+	Config    Config                    `json:"config"`
+	Bids      []*types.Level            `json:"bids"`
+	Asks      []*types.Level            `json:"asks"`
+	Orders    map[string]*types.Order   `json:"orders"`
+	Sequence  uint64                    `json:"sequence"`
+	UpdatedAt time.Time                 `json:"updated_at"`
+}
+
+// Snapshot serializes the full order book state (bids, asks, orders, sequence,
+// timestamps) to JSON bytes. The returned bytes can be passed to Restore to
+// recreate a live order book with identical state.
+func (ob *OrderBook) Snapshot() ([]byte, error) {
+	ob.mu.RLock()
+	defer ob.mu.RUnlock()
+
+	if ob.closed {
+		return nil, ErrBookClosed
+	}
+
+	snap := snapshotData{
+		Symbol:    ob.symbol,
+		Config:    ob.config,
+		Bids:      ob.bids,
+		Asks:      ob.asks,
+		Orders:    ob.orders,
+		Sequence:  ob.sequence,
+		UpdatedAt: ob.updatedAt,
+	}
+
+	return json.Marshal(snap)
+}
+
+// Restore deserializes a JSON snapshot (produced by Snapshot) into the
+// receiver order book, replacing all current state.  The order book must
+// not be closed; if it is, ErrBookClosed is returned.
+func (ob *OrderBook) Restore(data []byte) error {
+	ob.mu.Lock()
+	defer ob.mu.Unlock()
+
+	if ob.closed {
+		return ErrBookClosed
+	}
+
+	var snap snapshotData
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+
+	ob.symbol = snap.Symbol
+	ob.config = snap.Config
+	ob.bids = snap.Bids
+	ob.asks = snap.Asks
+	ob.orders = snap.Orders
+	ob.sequence = snap.Sequence
+	ob.updatedAt = snap.UpdatedAt
+
+	return nil
 }
