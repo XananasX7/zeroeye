@@ -404,12 +404,41 @@ th {{ background: #1e293b; color: #94a3b8; }}
         logger.info(f"HTML report generated at {output_path}")
 
 
+def write_jsonl_report(entries: List[Dict[str, Any]], output_path: str) -> None:
+    """Write log entries as newline-delimited JSON (JSONL)."""
+    with open(output_path, "w") as f:
+        for entry in entries:
+            record = {
+                "timestamp": entry.get("timestamp", ""),
+                "level": entry.get("level", "unknown"),
+                "source": entry.get("source", ""),
+                "message": entry.get("message", ""),
+                "metadata": {k: v for k, v in entry.items()
+                             if k not in ("timestamp", "level", "source", "message")},
+            }
+            f.write(json.dumps(record) + "\n")
+
+
+def print_jsonl_report(entries: List[Dict[str, Any]]) -> None:
+    """Print log entries as JSONL to stdout."""
+    for entry in entries:
+        record = {
+            "timestamp": entry.get("timestamp", ""),
+            "level": entry.get("level", "unknown"),
+            "source": entry.get("source", ""),
+            "message": entry.get("message", ""),
+            "metadata": {k: v for k, v in entry.items()
+                         if k not in ("timestamp", "level", "source", "message")},
+        }
+        print(json.dumps(record))
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Log aggregator and analysis tool")
     parser.add_argument("--input", "-i", help="Input log file or glob pattern")
     parser.add_argument("--dir", help="Directory containing log files")
     parser.add_argument("--output", "-o", default="log_report.json", help="Output file path")
-    parser.add_argument("--format", choices=["json", "csv", "html"], default="json", help="Output format")
+    parser.add_argument("--format", choices=["json", "csv", "html", "jsonl"], default="json", help="Output format (jsonl for machine-readable line-delimited JSON)")
     parser.add_argument("--search", help="Search for a string in logs")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     return parser.parse_args()
@@ -456,6 +485,12 @@ def main():
         aggregator.export_csv(args.output)
     elif args.format == "html":
         aggregator.generate_html_report(args.output)
+    elif args.format == "jsonl":
+        if args.output and args.output != "log_report.json":
+            write_jsonl_report(aggregator.entries, args.output)
+            logger.info(f"JSONL report written to {args.output}")
+        else:
+            print_jsonl_report(aggregator.entries)
     else:
         aggregator.export_json(args.output)
 
