@@ -68,6 +68,73 @@ MEMORY_THRESHOLD_CRITICAL = 90
 # CHECK FUNCTIONS
 # ---------------------------------------------------------------------------
 
+import http.client as _http_client
+import urllib.error
+
+
+def _is_retryable_http_status(status: int) -> bool:
+    return status >= 500
+
+
+def check_http_service_with_retry(
+    host: str,
+    port: int,
+    path: str,
+    timeout: int,
+    retries: int = 0,
+    backoff_secs: float = 1.0,
+    override_timeout: Optional[float] = None,
+) -> "Tuple[str, str, int]":
+    """Wraps check_http_service with configurable retry/backoff for transient errors."""
+    effective_timeout = int(override_timeout) if override_timeout is not None else timeout
+    attempt_timeout = effective_timeout
+
+    last_result = ("CRITICAL", "No attempts made", 0)
+    delay = backoff_secs
+
+    for attempt in range(retries + 1):
+        start = time.time()
+        try:
+            import http.client
+            conn = http.client.HTTPConnection(host, port, timeout=attempt_timeout)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            status = resp.status
+            body = resp.read().decode("utf-8", errors="replace")[:200]
+            conn.close()
+            elapsed = (time.time() - start) * 1000
+            if status < 200 or status >= 400:
+                result = ("CRITICAL" if status >= 500 else "WARNING",
+                          f"HTTP {status} ({elapsed:.0f}ms)", status)
+            else:
+                result = ("OK", f"HTTP {status} ({elapsed:.0f}ms)", status)
+        except (socket.timeout, TimeoutError):
+            elapsed = (time.time() - start) * 1000
+            result = ("CRITICAL", f"Timeout after {attempt_timeout}s (attempt {attempt + 1}/{retries + 1})", 0)
+        except ConnectionRefusedError:
+            result = ("CRITICAL", "Connection refused", 0)
+            break  # connection refused is not transient
+        except Exception as e:
+            result = ("CRITICAL", str(e), 0)
+            break
+
+        last_result = result
+        status_str, detail, code = result
+
+        # If successful or non-retryable, stop
+        if status_str == "OK":
+            return result
+        if code and not _is_retryable_http_status(code):
+            return result
+
+        if attempt < retries:
+            print(f"    [retry] attempt {attempt + 1}/{retries + 1} failed ({detail}), retrying in {delay:.1f}s")
+            time.sleep(delay)
+            delay *= 2
+
+    return last_result
+
+
 def check_http_service(host: str, port: int, path: str, timeout: int) -> Tuple[str, str, int]:
     import http.client
     try:
@@ -200,7 +267,7 @@ def check_load_average() -> Tuple[str, str, float]:
 # HEALTH CHECK RUNNER
 # ---------------------------------------------------------------------------
 
-def run_health_checks(service: Optional[str] = None, json_output: bool = False) -> Dict[str, Any]:
+def run_health_checks(service: Optional[str] = None, json_output: bool = False, retries: int = 0, backoff_secs: float = 1.0, override_timeout: Optional[float] = None) -> Dict[str, Any]:
     results: Dict[str, Any] = {
         "timestamp": datetime.now().isoformat(),
         "hostname": socket.gethostname(),
@@ -216,8 +283,9 @@ def run_health_checks(service: Optional[str] = None, json_output: bool = False) 
     for name, config in SERVICES.items():
         if service and name != service:
             continue
-        status, detail, code = check_http_service(
-            config["host"], config["port"], config["path"], config["timeout"]
+        status, detail, code = check_http_service_with_retry(
+            config["host"], config["port"], config["path"], config["timeout"],
+            retries=retries, backoff_secs=backoff_secs, override_timeout=override_timeout
         )
         results["services"][name] = {
             "status": status,
@@ -307,6 +375,12 @@ def parse_args():
     parser.add_argument("--watch", "-w", action="store_true", help="Continuous monitoring")
     parser.add_argument("--interval", "-i", type=int, default=30, help="Check interval in seconds")
     parser.add_argument("--output", "-o", help="Output file path")
+    parser.add_argument("--retries", "-r", type=int, default=0,
+                        help="Number of retries for transient failures (network timeouts, 5xx)")
+    parser.add_argument("--timeout-secs", type=float, default=None,
+                        help="Per-attempt timeout in seconds (overrides service config)")
+    parser.add_argument("--backoff-secs", type=float, default=1.0,
+                        help="Seconds to wait between retries (doubles each attempt)")
     return parser.parse_args()
 
 
@@ -317,7 +391,12 @@ def main():
         print(f"Continuous monitoring (interval: {args.interval}s). Press Ctrl+C to stop.")
         try:
             while True:
-                results = run_health_checks(args.service, args.json)
+                results = run_health_checks(
+            args.service, args.json,
+            retries=args.retries,
+            backoff_secs=args.backoff_secs,
+            override_timeout=args.timeout_secs,
+        )
                 if args.json:
                     print(json.dumps(results, indent=2))
                 else:
@@ -326,7 +405,12 @@ def main():
         except KeyboardInterrupt:
             print("\nMonitoring stopped")
     else:
-        results = run_health_checks(args.service, args.json)
+        results = run_health_checks(
+            args.service, args.json,
+            retries=args.retries,
+            backoff_secs=args.backoff_secs,
+            override_timeout=args.timeout_secs,
+        )
         if args.json:
             output = json.dumps(results, indent=2)
             print(output)
